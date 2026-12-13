@@ -423,6 +423,8 @@ void skyrim_seed_prefs(int w, int h) {
     const char *prefs = "C:\\Users\\Player\\Documents\\My Games\\Skyrim\\SkyrimPrefs.ini";
     char host[1024];
     if (rt_host_path(prefs, host, sizeof host)) return;
+    struct stat st;
+    if (stat(host, &st) == 0 && st.st_size > 0) return;
     pthread_mutex_lock(&g_ini_lock);
     IniFile *f = ini_get(prefs);
     char low[1024];

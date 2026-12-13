@@ -438,6 +438,11 @@ int main(int argc, char **argv) {
     { extern void rt_watchdog_start(void); rt_watchdog_start(); }
     /* dxvk writes its pipeline state cache to the working directory; keep the game folder clean */
     if (!getenv("DXVK_STATE_CACHE_PATH")) setenv("DXVK_STATE_CACHE_PATH", g_save_dir, 1);
+    if (!getenv("DXVK_CONFIG_FILE")) {
+        char dxvk_cfg[sizeof g_save_dir + 16];
+        snprintf(dxvk_cfg, sizeof dxvk_cfg, "%s/dxvk.conf", g_save_dir);
+        setenv("DXVK_CONFIG_FILE", dxvk_cfg, 1);
+    }
     /* 0.2.6: no compile status HUD (as in 0.1.5); DXVK_HUD=portstatus enables it. */
     check_game_dir();
 #ifdef GAME_MARVEL

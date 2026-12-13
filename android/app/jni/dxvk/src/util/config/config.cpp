@@ -357,9 +357,15 @@ namespace dxvk {
     { R"(\\mslugx\.exe$)", {{
       { "d3d9.supportD32",                  "False" },
     }} },
-    /* Skyrim (NVAPI)                             */
+    /* Skyrim (NVAPI + Mali-G68 MP5 / Exynos 1380 TBDR defaults) */
     { R"(\\TESV\.exe$)", {{
       { "d3d9.customVendorId",              "1002" },
+      { "d3d9.maxFrameLatency",             "1" },
+      { "d3d9.floatEmulation",              "False" },
+      { "d3d9.strictPow",                   "False" },
+      { "d3d9.deferSurfaceCreation",        "True" },
+      { "d3d9.deviceLocalConstantBuffers",  "False" },
+      { "dxvk.numCompilerThreads",          "3" },
     }} },
     /* RTHDRIBL Demo                              
        Uses DONOTWAIT after GetRenderTargetData

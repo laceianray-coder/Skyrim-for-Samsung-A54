@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <fnmatch.h>
 #include <sched.h>
+#include <sys/resource.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
@@ -285,6 +286,7 @@ static void pin_guest_thread(void) {
         if (sched_setaffinity(0, sizeof set, &set)) LOG("sched_setaffinity failed: %d", errno);
     } else if (g_fast_set) {
         if (sched_setaffinity(0, sizeof g_fast, &g_fast)) LOG("sched_setaffinity failed: %d", errno);
+        setpriority(PRIO_PROCESS, 0, -2);
     }
 #endif
 }
@@ -295,7 +297,7 @@ static void pin_guest_thread(void) {
  * (On the fast cores they just inherit those, which is what dxvk wants.) */
 void rt_host_affinity_begin(void) {
 #ifdef __ANDROID__
-    if (g_guest_cpu < 0) return;
+    if (g_guest_cpu < 0 && !g_fast_set) return;
     cpu_set_t set;
     CPU_ZERO(&set);
     long n = sysconf(_SC_NPROCESSORS_CONF);

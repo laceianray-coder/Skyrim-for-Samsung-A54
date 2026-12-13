@@ -156,6 +156,7 @@ static void pp_from_guest(uint32_t g, D3DPRESENT_PARAMETERS *pp) {
     pp->Flags = M32(g + 44);
     pp->FullScreen_RefreshRateInHz = 0;
     pp->PresentationInterval = M32(g + 52);
+#ifndef GAME_SKYRIM
     // The VSync menu item controls the touch overlay instead (touch.cpp).
     // Phones always present with vsync; desktop test runs never wait for it.
     if (touch_available())
@@ -163,6 +164,7 @@ static void pp_from_guest(uint32_t g, D3DPRESENT_PARAMETERS *pp) {
         pp->PresentationInterval = D3DPRESENT_INTERVAL_ONE;
 #else
         pp->PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
+#endif
 #endif
     if (pp->BackBufferFormat == D3DFMT_UNKNOWN) pp->BackBufferFormat = D3DFMT_X8R8G8B8;
 }

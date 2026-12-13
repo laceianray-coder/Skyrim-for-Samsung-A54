@@ -1,6 +1,12 @@
 #include "dxvk_device.h"
 #include "dxvk_pipemanager.h"
 #include "dxvk_state_cache.h"
+#ifdef __ANDROID__
+#include <cstdio>
+#include <sched.h>
+#include <sys/resource.h>
+#include <unistd.h>
+#endif
 
 namespace dxvk {
 
@@ -189,6 +195,9 @@ namespace dxvk {
     uint32_t numCpuCores = dxvk::thread::hardware_concurrency();
     uint32_t numWorkers  = ((std::max(1u, numCpuCores) - 1) * 5) / 7;
 
+#ifdef __ANDROID__
+    if (numWorkers > 3) numWorkers = 3;
+#endif
     if (numWorkers <  1) numWorkers =  1;
     if (numWorkers > 32) numWorkers = 32;
 
@@ -201,7 +210,37 @@ namespace dxvk {
     m_workerBusy.store(numWorkers);
 
     for (uint32_t i = 0; i < numWorkers; i++) {
-      m_workerThreads.emplace_back([this] () { workerFunc(); });
+      m_workerThreads.emplace_back([this] () {
+#ifdef __ANDROID__
+        setpriority(PRIO_PROCESS, 0, 5);
+        long khz[16] = {0}, best = -1;
+        int ncpu = 0;
+        for (int c = 0; c < 16; c++) {
+          char path[96];
+          std::snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", c);
+          if (FILE* f = std::fopen(path, "r")) {
+            if (std::fscanf(f, "%ld", &khz[c]) == 1 && khz[c] > best)
+              best = khz[c];
+            std::fclose(f);
+            ncpu = c + 1;
+          }
+        }
+        if (best > 0) {
+          cpu_set_t eff;
+          CPU_ZERO(&eff);
+          int neff = 0;
+          for (int c = 0; c < ncpu && c < CPU_SETSIZE; c++) {
+            if (khz[c] > 0 && khz[c] * 4 < best * 3) {
+              CPU_SET(c, &eff);
+              neff++;
+            }
+          }
+          if (neff > 0)
+            sched_setaffinity(0, sizeof(eff), &eff);
+        }
+#endif
+        workerFunc();
+      });
 
       // TODO: better solution for this.
 #ifndef DXVK_NATIVE

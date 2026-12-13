@@ -52,8 +52,18 @@ public class LauncherActivity extends Activity {
     private final Map<String, CheckBox> checks = new LinkedHashMap<>();
 
     /* option key -> labels, and the INI values each label stands for */
-    private static final String[] PRESETS = {"Low", "Medium", "High", "Ultra"};
-    private static final String[] PRESET_FILES = {"low.ini", "medium.ini", "high.ini", "VeryHigh.ini"};
+    private static final String[] PRESETS = {
+        "A54 40 FPS Balanced",
+        "A54 60 FPS Performance",
+        "A54 30 FPS Crisp (720p)",
+        "Low",
+        "Medium",
+        "High",
+        "Ultra"
+    };
+    private static final String[] PRESET_FILES = {
+        "low.ini", "low.ini", "medium.ini", "low.ini", "medium.ini", "high.ini", "VeryHigh.ini"
+    };
     private static final int[] MODE_HEIGHTS = {1080, 900, 720, 648, 576, 540, 480, 432, 360, 288, 270, 216, 180, 144, 108};
 
     // Aspect ratio of the picture. Very wide phones (20:9 and up) show the game
@@ -98,8 +108,12 @@ public class LauncherActivity extends Activity {
     private static final int[] ANISO_V = {1, 2, 4, 8, 16};
     private static final String[] TEXQ = {"Low", "Medium", "High"};
     private static final int[] TEXQ_V = {2, 1, 0};  // iTexMipMapSkip
-    private static final String[] SHADOW = {"Low", "Medium", "High", "Ultra"};
-    private static final int[] SHADOW_V = {512, 1024, 2048, 4096};
+    private static final String[] SHADOW = {"Off (Max FPS)", "Low (512)", "Medium", "High", "Ultra"};
+    private static final int[] SHADOW_V = {0, 512, 1024, 2048, 4096};
+    private static final String[] GRASS = {"Minimal", "Light (A54 Rec.)", "Medium", "Dense"};
+    private static final int[] GRASS_V = {100, 65, 45, 20};
+    private static final String[] FPS_CAP = {"30 FPS", "40 FPS (A54 Rec.)", "45 FPS", "60 FPS (Havok Max)", "Unlimited"};
+    private static final int[] FPS_CAP_V = {30, 40, 45, 60, 0};
     private static final String[] DECALS = {"None", "Low", "Medium", "High"};
     private static final int[] DECALS_V = {0, 100, 250, 1000};
     private static final String[] BLUR = {"Low", "Medium", "High"};
@@ -214,14 +228,17 @@ public class LauncherActivity extends Activity {
         });
         prefs.edit().putInt("aspectShown", aspect.getSelectedItemPosition()).apply();
         spinner(root, "aa", "Antialiasing", AA, 0);
-        spinner(root, "aniso", "Anisotropic filtering", ANISO, 0);
+        spinner(root, "aniso", "Anisotropic filtering", ANISO, 1);
         spinner(root, "texq", "Texture quality", TEXQ, 1);
-        spinner(root, "shadow", "Shadow detail", SHADOW, 0);
+        spinner(root, "shadow", "Shadow detail", SHADOW, 1);
+        spinner(root, "grass", "Grass density", GRASS, 1);
         spinner(root, "decals", "Decal quantity", DECALS, 0);
         spinner(root, "blur", "Radial blur quality", BLUR, 0);
-        spinner(root, "fade", "Object fade distance", FADE, 0);
-        check(root, "fxaa", "FXAA", false);
-        check(root, "vsync", "Vertical sync", true);
+        spinner(root, "fade", "Object fade distance", FADE, 1);
+        spinner(root, "fps_cap", "Frame rate cap", FPS_CAP, 1);
+        check(root, "water_refl", "Water reflections", false);
+        check(root, "fxaa", "FXAA", true);
+        check(root, "vsync", "Vertical sync", false);
         check(root, "touch", "Touch controls", true);
         check(root, "nintendo", "Nintendo button layout (A/B, X/Y swapped)", false);
         preset.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
@@ -243,20 +260,46 @@ public class LauncherActivity extends Activity {
         setContentView(sv);
     }
 
-    /* Choosing a preset sets the detail options to what the PC launcher's preset does. */
+    private void selectModeHeight(int targetH) {
+        Spinner res = spinners.get("res");
+        Spinner aspect = spinners.get("aspect");
+        if (res == null || aspect == null) return;
+        int[][] m = modes(aspect.getSelectedItemPosition());
+        int pick = m.length - 1;
+        for (int i = 0; i < m.length; i++) {
+            if (m[i][1] <= targetH) { pick = i; break; }
+        }
+        res.setSelection(pick);
+    }
+    /* Choosing a preset sets Galaxy A54 tuned profiles (0..2) or PC-matched presets (3..6). */
     private void applyPreset(int p) {
-        int[] tex = {1, 1, 2, 2}, shadow = {0, 1, 2, 3}, decals = {0, 1, 2, 3}, blur = {0, 1, 2, 2},
-              fade = {0, 1, 2, 3}, aa = {0, 0, 2, 3}, aniso = {0, 2, 3, 4};
-        boolean[] fxaa = {false, false, false, false};
-        // texture index: 0 low,1 medium,2 high (TEXQ order)
+        int[] tex     = {1, 1, 2, 1, 1, 2, 2};
+        int[] shadow  = {1, 0, 1, 1, 2, 3, 4};
+        int[] grass   = {1, 0, 2, 1, 2, 3, 3};
+        int[] decals  = {0, 0, 1, 0, 1, 2, 3};
+        int[] blur    = {0, 0, 1, 0, 1, 2, 2};
+        int[] fade    = {1, 0, 2, 0, 1, 2, 3};
+        int[] aa      = {0, 0, 0, 0, 0, 2, 3};
+        int[] aniso   = {1, 0, 2, 0, 2, 3, 4};
+        int[] fpsCap  = {1, 3, 0, 1, 0, 0, 0};
+        boolean[] water = {false, false, false, false, true, true, true};
+        boolean[] fxaa  = {true,  false, true,  false, false, false, false};
+        boolean[] vsync = {false, false, false, false, false, false, false};
+        int[] heights   = {540,   540,   720,   -1,    -1,    -1,    -1};
+        if (p < 0 || p >= tex.length) return;
         spinners.get("texq").setSelection(tex[p]);
         spinners.get("shadow").setSelection(shadow[p]);
+        spinners.get("grass").setSelection(grass[p]);
         spinners.get("decals").setSelection(decals[p]);
         spinners.get("blur").setSelection(blur[p]);
         spinners.get("fade").setSelection(fade[p]);
         spinners.get("aa").setSelection(aa[p]);
         spinners.get("aniso").setSelection(aniso[p]);
+        spinners.get("fps_cap").setSelection(fpsCap[p]);
+        checks.get("water_refl").setChecked(water[p]);
         checks.get("fxaa").setChecked(fxaa[p]);
+        checks.get("vsync").setChecked(vsync[p]);
+        if (heights[p] > 0) selectModeHeight(heights[p]);
     }
 
     /* Storage: the app targets API 29 with legacy storage, so the normal
@@ -424,6 +467,8 @@ public class LauncherActivity extends Activity {
         iniDir.mkdirs();
         try {
             writePrefs(new File(folder), new File(iniDir, "SkyrimPrefs.ini"));
+            writeSkyrimIni(new File(iniDir, "Skyrim.ini"));
+            writeDxvkConf(new File(save, "dxvk.conf"));
             // the native side builds the same mode list from this aspect (see modes())
             int[] av = ASPECT_V[sel("aspect")];
             try (Writer w = new OutputStreamWriter(new FileOutputStream(new File(save, "display.cfg")))) {
@@ -459,7 +504,27 @@ public class LauncherActivity extends Activity {
         int sh = SHADOW_V[sel("shadow")];
         put(ini, "Display", "iShadowMapResolution", Integer.toString(sh));
         put(ini, "Display", "iShadowMapResolutionPrimary", Integer.toString(sh));
-        put(ini, "Display", "iShadowMapResolutionSecondary", Integer.toString(Math.max(512, sh / 2)));
+        put(ini, "Display", "iShadowMapResolutionSecondary", Integer.toString(sh == 0 ? 0 : Math.max(512, sh / 2)));
+        if (sh == 0) {
+            put(ini, "Display", "fShadowDistance", "0.0000");
+            put(ini, "Display", "fInteriorShadowDistance", "0.0000");
+            put(ini, "Display", "iBlurDeferredShadowMask", "0");
+            put(ini, "Display", "bTreesReceiveShadows", "0");
+            put(ini, "Display", "bDrawLandShadows", "0");
+            put(ini, "Display", "bShadowsOnGrass", "0");
+        } else if (sh <= 512) {
+            put(ini, "Display", "fShadowDistance", "1800.0000");
+            put(ini, "Display", "fInteriorShadowDistance", "1600.0000");
+            put(ini, "Display", "iBlurDeferredShadowMask", "1");
+            put(ini, "Display", "bTreesReceiveShadows", "0");
+            put(ini, "Display", "bDrawLandShadows", "0");
+            put(ini, "Display", "bShadowsOnGrass", "0");
+        }
+        String water = checks.get("water_refl").isChecked() ? "1" : "0";
+        put(ini, "Water", "bUseWaterReflections", water);
+        put(ini, "Water", "bUseWaterRefractions", water);
+        put(ini, "Water", "bUseWaterDisplace", water);
+        put(ini, "Water", "iWaterMultiSamples", "0");
         int dec = DECALS_V[sel("decals")];
         put(ini, "Decals", "bDecals", dec > 0 ? "1" : "0");
         put(ini, "Decals", "bSkinnedDecals", dec > 0 ? "1" : "0");
@@ -482,6 +547,54 @@ public class LauncherActivity extends Activity {
                 for (Map.Entry<String, String> kv : s.getValue().entrySet()) wr.write(kv.getKey() + "=" + kv.getValue() + "\r\n");
                 wr.write("\r\n");
             }
+        }
+    }
+
+    private void writeSkyrimIni(File out) throws Exception {
+        LinkedHashMap<String, LinkedHashMap<String, String>> ini = new LinkedHashMap<>();
+        readIni(out, ini);
+        put(ini, "General", "uExterior Cell Buffer", "36");
+        put(ini, "General", "uGridsToLoad", "5");
+        put(ini, "General", "bPreemptivelyUnloadCells", "1");
+        put(ini, "General", "iPreloadSizeLimit", "26214400");
+        put(ini, "General", "bUseThreadedParticleSystem", "1");
+        put(ini, "General", "bUseThreadedMorpher", "1");
+        put(ini, "General", "bUseThreadedTempEffects", "1");
+        put(ini, "BackgroundLoad", "bUseMultiThreadedFaceGen", "1");
+        put(ini, "BackgroundLoad", "bLoadBackgroundFaceGen", "1");
+        put(ini, "Grass", "bAllowCreateGrass", "1");
+        put(ini, "Grass", "iMinGrassSize", Integer.toString(GRASS_V[sel("grass")]));
+        put(ini, "Grass", "iMaxGrassTypesPerTexure", "2");
+        String water = checks.get("water_refl").isChecked() ? "1" : "0";
+        put(ini, "Water", "bReflectLODObjects", water);
+        put(ini, "Water", "bReflectLODLand", water);
+        put(ini, "Water", "bReflectLODTrees", water);
+        put(ini, "Water", "bReflectSky", water);
+        put(ini, "HAVOK", "iNumThreads", "2");
+        put(ini, "Trees", "bRenderSkinnedTrees", "1");
+        put(ini, "Trees", "uiMaxSkinnedTreesToRender", "20");
+        put(ini, "Papyrus", "fUpdateBudgetMS", "1.2");
+        put(ini, "Papyrus", "fExtraTaskBudgetMS", "1.2");
+        try (Writer wr = new OutputStreamWriter(new FileOutputStream(out))) {
+            for (Map.Entry<String, LinkedHashMap<String, String>> s : ini.entrySet()) {
+                wr.write("[" + s.getKey() + "]\r\n");
+                for (Map.Entry<String, String> kv : s.getValue().entrySet()) wr.write(kv.getKey() + "=" + kv.getValue() + "\r\n");
+                wr.write("\r\n");
+            }
+        }
+    }
+
+    private void writeDxvkConf(File out) throws Exception {
+        int cap = FPS_CAP_V[sel("fps_cap")];
+        try (Writer wr = new OutputStreamWriter(new FileOutputStream(out))) {
+            wr.write("d3d9.customVendorId = 1002\n");
+            wr.write("d3d9.maxFrameRate = " + cap + "\n");
+            wr.write("d3d9.maxFrameLatency = 1\n");
+            wr.write("d3d9.floatEmulation = False\n");
+            wr.write("d3d9.strictPow = False\n");
+            wr.write("d3d9.deferSurfaceCreation = True\n");
+            wr.write("d3d9.deviceLocalConstantBuffers = False\n");
+            wr.write("dxvk.numCompilerThreads = 3\n");
         }
     }
 

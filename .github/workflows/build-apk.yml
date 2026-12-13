@@ -1,0 +1,192 @@
+name: Build Skyrim Galaxy A54 APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      gen_url:
+        description: "Direct URL to pre-generated gen/ archive (.tar.gz, .tar.zst, or .zip)"
+        required: false
+        type: string
+      game_url:
+        description: "Direct URL to GAME archive (TESV_unpacked.exe, d3dx9_42.dll, binkw32.dll, X3DAudio1_7.dll + optional analysis/)"
+        required: false
+        type: string
+      build_dual:
+        description: "Build Skyrim Dual (com.tj.skyrim.dual)"
+        required: false
+        default: false
+        type: boolean
+      lb_gen_jobs:
+        description: "Parallel gen/*.c compile jobs (3 recommended for 16 GB RAM)"
+        required: false
+        default: "3"
+        type: string
+
+jobs:
+  build-apk:
+    name: Build arm64-v8a APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Free runner disk space for NDK + gen/ compilation
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/node_modules || true
+          df -h /
+
+
+      - name: Prepare recompiled C (gen/)
+        env:
+          GEN_URL: ${{ inputs.gen_url || secrets.SKYRIM_GEN_URL }}
+          GAME_URL: ${{ inputs.game_url || secrets.SKYRIM_GAME_URL }}
+        run: |
+          set -euo pipefail
+
+          extract_archive() {
+            local url="$1"
+            local dest="$2"
+            local tmp="/tmp/dl_archive"
+            mkdir -p "$dest"
+            curl -fsSL -L "$url" -o "$tmp"
+            case "$url" in
+              *.zip*)
+                unzip -q -o "$tmp" -d "$dest"
+                ;;
+              *.tar.zst*|*.tzst*)
+                sudo apt-get update -qq && sudo apt-get install -y -qq zstd
+                tar --use-compress-program=unzstd -xf "$tmp" -C "$dest"
+                ;;
+              *)
+                tar -xf "$tmp" -C "$dest"
+                ;;
+            esac
+            rm -f "$tmp"
+          }
+
+          if [ -f "gen/exe_table.c" ]; then
+            echo "Found pre-existing gen/exe_table.c in repository."
+          elif [ -n "${GEN_URL:-}" ]; then
+            echo "Downloading pre-generated gen/ archive..."
+            rm -rf /tmp/gen_stage
+            extract_archive "$GEN_URL" /tmp/gen_stage
+            if [ -f /tmp/gen_stage/exe_table.c ]; then
+              mkdir -p gen
+              cp -a /tmp/gen_stage/. gen/
+            else
+              FOUND=$(find /tmp/gen_stage -maxdepth 3 -name "exe_table.c" | head -n 1 || true)
+              if [ -z "$FOUND" ]; then
+                echo "Error: exe_table.c not found inside extracted gen_url archive." >&2
+                exit 1
+              fi
+              mkdir -p gen
+              cp -a "$(dirname "$FOUND")/." gen/
+            fi
+            rm -rf /tmp/gen_stage
+          elif [ -n "${GAME_URL:-}" ]; then
+            echo "Downloading GAME files archive and generating gen/..."
+            rm -rf /tmp/game_stage GAME
+            extract_archive "$GAME_URL" /tmp/game_stage
+            FOUND_EXE=$(find /tmp/game_stage -maxdepth 3 -iname "tesv_unpacked.exe" | head -n 1 || true)
+            if [ -z "$FOUND_EXE" ]; then
+              echo "Error: TESV_unpacked.exe not found inside extracted game_url archive." >&2
+              exit 1
+            fi
+            mkdir -p GAME
+            cp -a "$(dirname "$FOUND_EXE")/." GAME/
+            if [ -d /tmp/game_stage/analysis ] && [ ! -d analysis ]; then
+              cp -a /tmp/game_stage/analysis analysis
+            elif [ -d "$(dirname "$FOUND_EXE")/analysis" ] && [ ! -d analysis ]; then
+              cp -a "$(dirname "$FOUND_EXE")/analysis" analysis
+            fi
+            rm -rf /tmp/game_stage
+
+            python3 -m pip install --quiet capstone==5.0.9 pefile==2024.8.26
+            if [ -f "analysis/functions.json" ] && [ -f "analysis/functions_d3dx.json" ] && [ -f "analysis/functions_bink.json" ] && [ -f "analysis/functions_x3da.json" ]; then
+              echo "Found analysis/*.json — running tools/lift.py directly (~15 min)..."
+              mkdir -p gen
+              export LIFT_GAME=skyrim
+              python3 tools/lift.py GAME/TESV_unpacked.exe analysis/functions.json gen exe
+              python3 tools/lift.py GAME/d3dx9_42.dll analysis/functions_d3dx.json gen d3dx9 08000000
+              python3 tools/lift.py GAME/binkw32.dll analysis/functions_bink.json gen bink 09000000
+              python3 tools/lift.py GAME/X3DAudio1_7.dll analysis/functions_x3da.json gen x3da 0A000000
+            else
+              echo "Running full tools/regen_gen.sh GAME (discovery + lifting)..."
+              chmod +x tools/regen_gen.sh
+              ./tools/regen_gen.sh GAME
+            fi
+          else
+            {
+              echo "## Missing recompiled game sources (\`gen/\`)"
+              echo ""
+              echo "This port compiles ~340 MB of recompiled C generated from your own PC Skyrim files (\`TESV_unpacked.exe\`, \`d3dx9_42.dll\`, \`binkw32.dll\`, \`X3DAudio1_7.dll\`), which is excluded from git by \`.gitignore\`."
+              echo ""
+              echo "To build the APK on GitHub Actions, choose one of these options:"
+              echo "1. **Fastest (~15 min):** Run \`./tools/regen_gen.sh GAME\` once locally, archive \`gen/\` (\`tar -czf gen.tar.gz gen/\`), upload it to private storage or a private release, and set the **`SKYRIM_GEN_URL`** repository secret (or pass \`gen_url\` in **Actions -> Run workflow**)."
+              echo "2. **Private fork:** Force-commit \`gen/\` inside a **private** fork (\`git add -f gen/\`) and push."
+              echo "3. **From game + analysis archive:** Package your \`GAME/\` binaries and \`analysis/\` JSONs and pass \`game_url\` or set \`SKYRIM_GAME_URL\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "Error: gen/exe_table.c not found and neither gen_url/SKYRIM_GEN_URL nor game_url/SKYRIM_GAME_URL was provided. See Job Summary." >&2
+            exit 1
+          fi
+
+          if [ ! -f "gen/exe_table.c" ]; then
+            echo "Error: gen/exe_table.c is still missing after preparation." >&2
+            exit 1
+          fi
+
+      - name: Generate launcher icon (if GAME/TESV_unpacked.exe present)
+        run: |
+          if [ -f "GAME/TESV_unpacked.exe" ]; then
+            python3 -m pip install --quiet pillow pefile==2024.8.26 || true
+            python3 tools/make_icon.py GAME/TESV_unpacked.exe || true
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK, CMake 3.22.1 & NDK 29.0.14206865
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK components
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "cmake;3.22.1" "ndk;29.0.14206865"
+
+      - name: Configure parallel gen/ jobs
+        run: |
+          JOBS="${{ inputs.lb_gen_jobs || '3' }}"
+          if [[ "$JOBS" =~ ^[1-8]$ ]]; then
+            sed -i "s/set(LB_GEN_JOBS 3 CACHE/set(LB_GEN_JOBS ${JOBS} CACHE/" android/app/jni/CMakeLists.txt
+          fi
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-skyrim-${{ runner.os }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/build.gradle', 'android/app/build.gradle') }}
+          restore-keys: |
+            gradle-skyrim-${{ runner.os }}-
+
+      - name: Build Skyrim Galaxy A54 APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug -PndkVersion=29.0.14206865 -Pdual=${{ inputs.build_dual || 'false' }} --no-daemon
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.build_dual == true && 'Skyrim-Dual-GalaxyA54-arm64-debug' || 'Skyrim-GalaxyA54-arm64-debug' }}
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
