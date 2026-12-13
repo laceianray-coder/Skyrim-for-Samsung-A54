@@ -1,0 +1,607 @@
+diff --git a/.github/workflows/build-apk.yml b/.github/workflows/build-apk.yml
+new file mode 100644
+index 0000000..ad5871d
+--- /dev/null
++++ b/.github/workflows/build-apk.yml
+@@ -0,0 +1,192 @@
++name: Build Skyrim Galaxy A54 APK
++
++on:
++  push:
++    branches:
++      - main
++      - master
++  workflow_dispatch:
++    inputs:
++      gen_url:
++        description: "Direct URL to pre-generated gen/ archive (.tar.gz, .tar.zst, or .zip)"
++        required: false
++        type: string
++      game_url:
++        description: "Direct URL to GAME archive (TESV_unpacked.exe, d3dx9_42.dll, binkw32.dll, X3DAudio1_7.dll + optional analysis/)"
++        required: false
++        type: string
++      build_dual:
++        description: "Build Skyrim Dual (com.tj.skyrim.dual)"
++        required: false
++        default: false
++        type: boolean
++      lb_gen_jobs:
++        description: "Parallel gen/*.c compile jobs (3 recommended for 16 GB RAM)"
++        required: false
++        default: "3"
++        type: string
++
++jobs:
++  build-apk:
++    name: Build arm64-v8a APK
++    runs-on: ubuntu-latest
++    timeout-minutes: 360
++
++    steps:
++      - name: Checkout repository
++        uses: actions/checkout@v4
++      - name: Free runner disk space for NDK + gen/ compilation
++        run: |
++          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/node_modules || true
++          df -h /
++
++
++      - name: Prepare recompiled C (gen/)
++        env:
++          GEN_URL: ${{ inputs.gen_url || secrets.SKYRIM_GEN_URL }}
++          GAME_URL: ${{ inputs.game_url || secrets.SKYRIM_GAME_URL }}
++        run: |
++          set -euo pipefail
++
++          extract_archive() {
++            local url="$1"
++            local dest="$2"
++            local tmp="/tmp/dl_archive"
++            mkdir -p "$dest"
++            curl -fsSL -L "$url" -o "$tmp"
++            case "$url" in
++              *.zip*)
++                unzip -q -o "$tmp" -d "$dest"
++                ;;
++              *.tar.zst*|*.tzst*)
++                sudo apt-get update -qq && sudo apt-get install -y -qq zstd
++                tar --use-compress-program=unzstd -xf "$tmp" -C "$dest"
++                ;;
++              *)
++                tar -xf "$tmp" -C "$dest"
++                ;;
++            esac
++            rm -f "$tmp"
++          }
++
++          if [ -f "gen/exe_table.c" ]; then
++            echo "Found pre-existing gen/exe_table.c in repository."
++          elif [ -n "${GEN_URL:-}" ]; then
++            echo "Downloading pre-generated gen/ archive..."
++            rm -rf /tmp/gen_stage
++            extract_archive "$GEN_URL" /tmp/gen_stage
++            if [ -f /tmp/gen_stage/exe_table.c ]; then
++              mkdir -p gen
++              cp -a /tmp/gen_stage/. gen/
++            else
++              FOUND=$(find /tmp/gen_stage -maxdepth 3 -name "exe_table.c" | head -n 1 || true)
++              if [ -z "$FOUND" ]; then
++                echo "Error: exe_table.c not found inside extracted gen_url archive." >&2
++                exit 1
++              fi
++              mkdir -p gen
++              cp -a "$(dirname "$FOUND")/." gen/
++            fi
++            rm -rf /tmp/gen_stage
++          elif [ -n "${GAME_URL:-}" ]; then
++            echo "Downloading GAME files archive and generating gen/..."
++            rm -rf /tmp/game_stage GAME
++            extract_archive "$GAME_URL" /tmp/game_stage
++            FOUND_EXE=$(find /tmp/game_stage -maxdepth 3 -iname "tesv_unpacked.exe" | head -n 1 || true)
++            if [ -z "$FOUND_EXE" ]; then
++              echo "Error: TESV_unpacked.exe not found inside extracted game_url archive." >&2
++              exit 1
++            fi
++            mkdir -p GAME
++            cp -a "$(dirname "$FOUND_EXE")/." GAME/
++            if [ -d /tmp/game_stage/analysis ] && [ ! -d analysis ]; then
++              cp -a /tmp/game_stage/analysis analysis
++            elif [ -d "$(dirname "$FOUND_EXE")/analysis" ] && [ ! -d analysis ]; then
++              cp -a "$(dirname "$FOUND_EXE")/analysis" analysis
++            fi
++            rm -rf /tmp/game_stage
++
++            python3 -m pip install --quiet capstone==5.0.9 pefile==2024.8.26
++            if [ -f "analysis/functions.json" ] && [ -f "analysis/functions_d3dx.json" ] && [ -f "analysis/functions_bink.json" ] && [ -f "analysis/functions_x3da.json" ]; then
++              echo "Found analysis/*.json — running tools/lift.py directly (~15 min)..."
++              mkdir -p gen
++              export LIFT_GAME=skyrim
++              python3 tools/lift.py GAME/TESV_unpacked.exe analysis/functions.json gen exe
++              python3 tools/lift.py GAME/d3dx9_42.dll analysis/functions_d3dx.json gen d3dx9 08000000
++              python3 tools/lift.py GAME/binkw32.dll analysis/functions_bink.json gen bink 09000000
++              python3 tools/lift.py GAME/X3DAudio1_7.dll analysis/functions_x3da.json gen x3da 0A000000
++            else
++              echo "Running full tools/regen_gen.sh GAME (discovery + lifting)..."
++              chmod +x tools/regen_gen.sh
++              ./tools/regen_gen.sh GAME
++            fi
++          else
++            {
++              echo "## Missing recompiled game sources (\`gen/\`)"
++              echo ""
++              echo "This port compiles ~340 MB of recompiled C generated from your own PC Skyrim files (\`TESV_unpacked.exe\`, \`d3dx9_42.dll\`, \`binkw32.dll\`, \`X3DAudio1_7.dll\`), which is excluded from git by \`.gitignore\`."
++              echo ""
++              echo "To build the APK on GitHub Actions, choose one of these options:"
++              echo "1. **Fastest (~15 min):** Run \`./tools/regen_gen.sh GAME\` once locally, archive \`gen/\` (\`tar -czf gen.tar.gz gen/\`), upload it to private storage or a private release, and set the **`SKYRIM_GEN_URL`** repository secret (or pass \`gen_url\` in **Actions -> Run workflow**)."
++              echo "2. **Private fork:** Force-commit \`gen/\` inside a **private** fork (\`git add -f gen/\`) and push."
++              echo "3. **From game + analysis archive:** Package your \`GAME/\` binaries and \`analysis/\` JSONs and pass \`game_url\` or set \`SKYRIM_GAME_URL\`."
++            } >> "$GITHUB_STEP_SUMMARY"
++            echo "Error: gen/exe_table.c not found and neither gen_url/SKYRIM_GEN_URL nor game_url/SKYRIM_GAME_URL was provided. See Job Summary." >&2
++            exit 1
++          fi
++
++          if [ ! -f "gen/exe_table.c" ]; then
++            echo "Error: gen/exe_table.c is still missing after preparation." >&2
++            exit 1
++          fi
++
++      - name: Generate launcher icon (if GAME/TESV_unpacked.exe present)
++        run: |
++          if [ -f "GAME/TESV_unpacked.exe" ]; then
++            python3 -m pip install --quiet pillow pefile==2024.8.26 || true
++            python3 tools/make_icon.py GAME/TESV_unpacked.exe || true
++          fi
++
++      - name: Set up JDK 17
++        uses: actions/setup-java@v4
++        with:
++          distribution: temurin
++          java-version: "17"
++
++      - name: Set up Android SDK, CMake 3.22.1 & NDK 29.0.14206865
++        uses: android-actions/setup-android@v3
++
++      - name: Install Android SDK components
++        run: |
++          yes | sdkmanager --licenses >/dev/null || true
++          sdkmanager "platforms;android-34" "build-tools;34.0.0" "cmake;3.22.1" "ndk;29.0.14206865"
++
++      - name: Configure parallel gen/ jobs
++        run: |
++          JOBS="${{ inputs.lb_gen_jobs || '3' }}"
++          if [[ "$JOBS" =~ ^[1-8]$ ]]; then
++            sed -i "s/set(LB_GEN_JOBS 3 CACHE/set(LB_GEN_JOBS ${JOBS} CACHE/" android/app/jni/CMakeLists.txt
++          fi
++
++      - name: Cache Gradle packages
++        uses: actions/cache@v4
++        with:
++          path: |
++            ~/.gradle/caches
++            ~/.gradle/wrapper
++          key: gradle-skyrim-${{ runner.os }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/build.gradle', 'android/app/build.gradle') }}
++          restore-keys: |
++            gradle-skyrim-${{ runner.os }}-
++
++      - name: Build Skyrim Galaxy A54 APK
++        working-directory: android
++        run: |
++          chmod +x gradlew
++          ./gradlew assembleDebug -PndkVersion=29.0.14206865 -Pdual=${{ inputs.build_dual || 'false' }} --no-daemon
++
++      - name: Upload APK Artifact
++        uses: actions/upload-artifact@v4
++        with:
++          name: ${{ inputs.build_dual == true && 'Skyrim-Dual-GalaxyA54-arm64-debug' || 'Skyrim-GalaxyA54-arm64-debug' }}
++          path: android/app/build/outputs/apk/debug/app-debug.apk
++          retention-days: 30
+diff --git a/android/app/jni/dxvk/CMakeLists.txt b/android/app/jni/dxvk/CMakeLists.txt
+index 364cf17..5da2fe2 100644
+--- a/android/app/jni/dxvk/CMakeLists.txt
++++ b/android/app/jni/dxvk/CMakeLists.txt
+@@ -127,6 +127,9 @@ target_include_directories(dxvk_d3d9 PRIVATE
+ target_include_directories(dxvk_d3d9 PUBLIC include/native/directx include/native/windows include/native)
+ target_compile_definitions(dxvk_d3d9 PRIVATE NOMINMAX _WIN32_WINNT=0xa00 DXVK_NATIVE
+     DXVK_WSI_SDL2 DXVK_PLATFORM_LINUX _FILE_OFFSET_BITS=64)
+-target_compile_options(dxvk_d3d9 PRIVATE -O2 "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include cstdint>" "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include cstring>"
++target_compile_options(dxvk_d3d9 PRIVATE -O2
++    $<$<BOOL:${ANDROID}>:-march=armv8.2-a+fp16+dotprod+rcpc>
++    $<$<BOOL:${ANDROID}>:-mtune=cortex-a78>
++    "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include cstdint>" "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include cstring>"
+     -Wno-deprecated-declarations -Wno-everything -fvisibility=default)
+ target_link_libraries(dxvk_d3d9 PRIVATE SDL2 vulkan $<$<BOOL:${ANDROID}>:log>)
+diff --git a/android/app/jni/dxvk/src/dxvk/dxvk_state_cache.cpp b/android/app/jni/dxvk/src/dxvk/dxvk_state_cache.cpp
+index 0e230ff..da104a3 100644
+--- a/android/app/jni/dxvk/src/dxvk/dxvk_state_cache.cpp
++++ b/android/app/jni/dxvk/src/dxvk/dxvk_state_cache.cpp
+@@ -1,6 +1,12 @@
+ #include "dxvk_device.h"
+ #include "dxvk_pipemanager.h"
+ #include "dxvk_state_cache.h"
++#ifdef __ANDROID__
++#include <cstdio>
++#include <sched.h>
++#include <sys/resource.h>
++#include <unistd.h>
++#endif
+ 
+ namespace dxvk {
+ 
+@@ -189,6 +195,9 @@ namespace dxvk {
+     uint32_t numCpuCores = dxvk::thread::hardware_concurrency();
+     uint32_t numWorkers  = ((std::max(1u, numCpuCores) - 1) * 5) / 7;
+ 
++#ifdef __ANDROID__
++    if (numWorkers > 3) numWorkers = 3;
++#endif
+     if (numWorkers <  1) numWorkers =  1;
+     if (numWorkers > 32) numWorkers = 32;
+ 
+@@ -201,7 +210,37 @@ namespace dxvk {
+     m_workerBusy.store(numWorkers);
+ 
+     for (uint32_t i = 0; i < numWorkers; i++) {
+-      m_workerThreads.emplace_back([this] () { workerFunc(); });
++      m_workerThreads.emplace_back([this] () {
++#ifdef __ANDROID__
++        setpriority(PRIO_PROCESS, 0, 5);
++        long khz[16] = {0}, best = -1;
++        int ncpu = 0;
++        for (int c = 0; c < 16; c++) {
++          char path[96];
++          std::snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", c);
++          if (FILE* f = std::fopen(path, "r")) {
++            if (std::fscanf(f, "%ld", &khz[c]) == 1 && khz[c] > best)
++              best = khz[c];
++            std::fclose(f);
++            ncpu = c + 1;
++          }
++        }
++        if (best > 0) {
++          cpu_set_t eff;
++          CPU_ZERO(&eff);
++          int neff = 0;
++          for (int c = 0; c < ncpu && c < CPU_SETSIZE; c++) {
++            if (khz[c] > 0 && khz[c] * 4 < best * 3) {
++              CPU_SET(c, &eff);
++              neff++;
++            }
++          }
++          if (neff > 0)
++            sched_setaffinity(0, sizeof(eff), &eff);
++        }
++#endif
++        workerFunc();
++      });
+ 
+       // TODO: better solution for this.
+ #ifndef DXVK_NATIVE
+diff --git a/android/app/jni/dxvk/src/util/config/config.cpp b/android/app/jni/dxvk/src/util/config/config.cpp
+index f5c940d..5df00fd 100644
+--- a/android/app/jni/dxvk/src/util/config/config.cpp
++++ b/android/app/jni/dxvk/src/util/config/config.cpp
+@@ -357,9 +357,15 @@ namespace dxvk {
+     { R"(\\mslugx\.exe$)", {{
+       { "d3d9.supportD32",                  "False" },
+     }} },
+-    /* Skyrim (NVAPI)                             */
++    /* Skyrim (NVAPI + Mali-G68 MP5 / Exynos 1380 TBDR defaults) */
+     { R"(\\TESV\.exe$)", {{
+       { "d3d9.customVendorId",              "1002" },
++      { "d3d9.maxFrameLatency",             "1" },
++      { "d3d9.floatEmulation",              "False" },
++      { "d3d9.strictPow",                   "False" },
++      { "d3d9.deferSurfaceCreation",        "True" },
++      { "d3d9.deviceLocalConstantBuffers",  "False" },
++      { "dxvk.numCompilerThreads",          "3" },
+     }} },
+     /* RTHDRIBL Demo                              
+        Uses DONOTWAIT after GetRenderTargetData
+diff --git a/android/app/jni/game/CMakeLists.txt b/android/app/jni/game/CMakeLists.txt
+index b31a15e..c405675 100644
+--- a/android/app/jni/game/CMakeLists.txt
++++ b/android/app/jni/game/CMakeLists.txt
+@@ -13,7 +13,7 @@ option(LB_STRICT_ORDER "x86 (TSO) ordering for guest memory accesses" OFF)
+ if(LB_STRICT_ORDER)
+   target_compile_definitions(lbgen PRIVATE LB_STRICT_ORDER)
+ endif()
+-target_compile_options(lbgen PRIVATE -std=gnu11 -O2 -mtune=cortex-a73 -g0 -fno-strict-aliasing -fwrapv -fsigned-char -w -fPIC)
++target_compile_options(lbgen PRIVATE -std=gnu11 -O2 -march=armv8.2-a+fp16+dotprod+rcpc -mtune=cortex-a78 -g0 -fno-strict-aliasing -fwrapv -fsigned-char -w -fPIC)
+ # The lifted D3DCompiler runs every runtime shader compile (on the phone's GPU
+ # path): build it with full optimisation. Everything is -O2 now (speed).
+ file(GLOB D3DC_SRC ${PORT}/gen/x3da_*.c)
+@@ -23,6 +23,6 @@ add_library(main SHARED ${RT_SRC} ${RT_CXX} $<TARGET_OBJECTS:lbgen>)
+ target_include_directories(main PRIVATE ${PORT}/runtime ${PORT}/gen ../sdlinc
+     ../dxvk/include/native/directx ../dxvk/include/native/windows ../dxvk/include/native)
+ target_compile_definitions(main PRIVATE DXVK_NATIVE GAME_SKYRIM)
+-target_compile_options(main PRIVATE -O2 -fno-strict-aliasing -fwrapv -fsigned-char -Wno-everything
++target_compile_options(main PRIVATE -O2 -march=armv8.2-a+fp16+dotprod+rcpc -mtune=cortex-a78 -fno-strict-aliasing -fwrapv -fsigned-char -Wno-everything
+     $<$<COMPILE_LANGUAGE:C>:-std=gnu11>)
+ target_link_libraries(main PRIVATE SDL2 dxvk_d3d9 m $<$<BOOL:${ANDROID}>:log> $<$<BOOL:${ANDROID}>:android>)
+diff --git a/android/app/src/main/java/com/tj/skyrim/LauncherActivity.java b/android/app/src/main/java/com/tj/skyrim/LauncherActivity.java
+index 01f270e..e077248 100644
+--- a/android/app/src/main/java/com/tj/skyrim/LauncherActivity.java
++++ b/android/app/src/main/java/com/tj/skyrim/LauncherActivity.java
+@@ -52,8 +52,18 @@ public class LauncherActivity extends Activity {
+     private final Map<String, CheckBox> checks = new LinkedHashMap<>();
+ 
+     /* option key -> labels, and the INI values each label stands for */
+-    private static final String[] PRESETS = {"Low", "Medium", "High", "Ultra"};
+-    private static final String[] PRESET_FILES = {"low.ini", "medium.ini", "high.ini", "VeryHigh.ini"};
++    private static final String[] PRESETS = {
++        "A54 40 FPS Balanced",
++        "A54 60 FPS Performance",
++        "A54 30 FPS Crisp (720p)",
++        "Low",
++        "Medium",
++        "High",
++        "Ultra"
++    };
++    private static final String[] PRESET_FILES = {
++        "low.ini", "low.ini", "medium.ini", "low.ini", "medium.ini", "high.ini", "VeryHigh.ini"
++    };
+     private static final int[] MODE_HEIGHTS = {1080, 900, 720, 648, 576, 540, 480, 432, 360, 288, 270, 216, 180, 144, 108};
+ 
+     // Aspect ratio of the picture. Very wide phones (20:9 and up) show the game
+@@ -98,8 +108,12 @@ public class LauncherActivity extends Activity {
+     private static final int[] ANISO_V = {1, 2, 4, 8, 16};
+     private static final String[] TEXQ = {"Low", "Medium", "High"};
+     private static final int[] TEXQ_V = {2, 1, 0};  // iTexMipMapSkip
+-    private static final String[] SHADOW = {"Low", "Medium", "High", "Ultra"};
+-    private static final int[] SHADOW_V = {512, 1024, 2048, 4096};
++    private static final String[] SHADOW = {"Off (Max FPS)", "Low (512)", "Medium", "High", "Ultra"};
++    private static final int[] SHADOW_V = {0, 512, 1024, 2048, 4096};
++    private static final String[] GRASS = {"Minimal", "Light (A54 Rec.)", "Medium", "Dense"};
++    private static final int[] GRASS_V = {100, 65, 45, 20};
++    private static final String[] FPS_CAP = {"30 FPS", "40 FPS (A54 Rec.)", "45 FPS", "60 FPS (Havok Max)", "Unlimited"};
++    private static final int[] FPS_CAP_V = {30, 40, 45, 60, 0};
+     private static final String[] DECALS = {"None", "Low", "Medium", "High"};
+     private static final int[] DECALS_V = {0, 100, 250, 1000};
+     private static final String[] BLUR = {"Low", "Medium", "High"};
+@@ -214,14 +228,17 @@ public class LauncherActivity extends Activity {
+         });
+         prefs.edit().putInt("aspectShown", aspect.getSelectedItemPosition()).apply();
+         spinner(root, "aa", "Antialiasing", AA, 0);
+-        spinner(root, "aniso", "Anisotropic filtering", ANISO, 0);
++        spinner(root, "aniso", "Anisotropic filtering", ANISO, 1);
+         spinner(root, "texq", "Texture quality", TEXQ, 1);
+-        spinner(root, "shadow", "Shadow detail", SHADOW, 0);
++        spinner(root, "shadow", "Shadow detail", SHADOW, 1);
++        spinner(root, "grass", "Grass density", GRASS, 1);
+         spinner(root, "decals", "Decal quantity", DECALS, 0);
+         spinner(root, "blur", "Radial blur quality", BLUR, 0);
+-        spinner(root, "fade", "Object fade distance", FADE, 0);
+-        check(root, "fxaa", "FXAA", false);
+-        check(root, "vsync", "Vertical sync", true);
++        spinner(root, "fade", "Object fade distance", FADE, 1);
++        spinner(root, "fps_cap", "Frame rate cap", FPS_CAP, 1);
++        check(root, "water_refl", "Water reflections", false);
++        check(root, "fxaa", "FXAA", true);
++        check(root, "vsync", "Vertical sync", false);
+         check(root, "touch", "Touch controls", true);
+         check(root, "nintendo", "Nintendo button layout (A/B, X/Y swapped)", false);
+         preset.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+@@ -243,20 +260,46 @@ public class LauncherActivity extends Activity {
+         setContentView(sv);
+     }
+ 
+-    /* Choosing a preset sets the detail options to what the PC launcher's preset does. */
++    private void selectModeHeight(int targetH) {
++        Spinner res = spinners.get("res");
++        Spinner aspect = spinners.get("aspect");
++        if (res == null || aspect == null) return;
++        int[][] m = modes(aspect.getSelectedItemPosition());
++        int pick = m.length - 1;
++        for (int i = 0; i < m.length; i++) {
++            if (m[i][1] <= targetH) { pick = i; break; }
++        }
++        res.setSelection(pick);
++    }
++    /* Choosing a preset sets Galaxy A54 tuned profiles (0..2) or PC-matched presets (3..6). */
+     private void applyPreset(int p) {
+-        int[] tex = {1, 1, 2, 2}, shadow = {0, 1, 2, 3}, decals = {0, 1, 2, 3}, blur = {0, 1, 2, 2},
+-              fade = {0, 1, 2, 3}, aa = {0, 0, 2, 3}, aniso = {0, 2, 3, 4};
+-        boolean[] fxaa = {false, false, false, false};
+-        // texture index: 0 low,1 medium,2 high (TEXQ order)
++        int[] tex     = {1, 1, 2, 1, 1, 2, 2};
++        int[] shadow  = {1, 0, 1, 1, 2, 3, 4};
++        int[] grass   = {1, 0, 2, 1, 2, 3, 3};
++        int[] decals  = {0, 0, 1, 0, 1, 2, 3};
++        int[] blur    = {0, 0, 1, 0, 1, 2, 2};
++        int[] fade    = {1, 0, 2, 0, 1, 2, 3};
++        int[] aa      = {0, 0, 0, 0, 0, 2, 3};
++        int[] aniso   = {1, 0, 2, 0, 2, 3, 4};
++        int[] fpsCap  = {1, 3, 0, 1, 0, 0, 0};
++        boolean[] water = {false, false, false, false, true, true, true};
++        boolean[] fxaa  = {true,  false, true,  false, false, false, false};
++        boolean[] vsync = {false, false, false, false, false, false, false};
++        int[] heights   = {540,   540,   720,   -1,    -1,    -1,    -1};
++        if (p < 0 || p >= tex.length) return;
+         spinners.get("texq").setSelection(tex[p]);
+         spinners.get("shadow").setSelection(shadow[p]);
++        spinners.get("grass").setSelection(grass[p]);
+         spinners.get("decals").setSelection(decals[p]);
+         spinners.get("blur").setSelection(blur[p]);
+         spinners.get("fade").setSelection(fade[p]);
+         spinners.get("aa").setSelection(aa[p]);
+         spinners.get("aniso").setSelection(aniso[p]);
++        spinners.get("fps_cap").setSelection(fpsCap[p]);
++        checks.get("water_refl").setChecked(water[p]);
+         checks.get("fxaa").setChecked(fxaa[p]);
++        checks.get("vsync").setChecked(vsync[p]);
++        if (heights[p] > 0) selectModeHeight(heights[p]);
+     }
+ 
+     /* Storage: the app targets API 29 with legacy storage, so the normal
+@@ -424,6 +467,8 @@ public class LauncherActivity extends Activity {
+         iniDir.mkdirs();
+         try {
+             writePrefs(new File(folder), new File(iniDir, "SkyrimPrefs.ini"));
++            writeSkyrimIni(new File(iniDir, "Skyrim.ini"));
++            writeDxvkConf(new File(save, "dxvk.conf"));
+             // the native side builds the same mode list from this aspect (see modes())
+             int[] av = ASPECT_V[sel("aspect")];
+             try (Writer w = new OutputStreamWriter(new FileOutputStream(new File(save, "display.cfg")))) {
+@@ -459,7 +504,27 @@ public class LauncherActivity extends Activity {
+         int sh = SHADOW_V[sel("shadow")];
+         put(ini, "Display", "iShadowMapResolution", Integer.toString(sh));
+         put(ini, "Display", "iShadowMapResolutionPrimary", Integer.toString(sh));
+-        put(ini, "Display", "iShadowMapResolutionSecondary", Integer.toString(Math.max(512, sh / 2)));
++        put(ini, "Display", "iShadowMapResolutionSecondary", Integer.toString(sh == 0 ? 0 : Math.max(512, sh / 2)));
++        if (sh == 0) {
++            put(ini, "Display", "fShadowDistance", "0.0000");
++            put(ini, "Display", "fInteriorShadowDistance", "0.0000");
++            put(ini, "Display", "iBlurDeferredShadowMask", "0");
++            put(ini, "Display", "bTreesReceiveShadows", "0");
++            put(ini, "Display", "bDrawLandShadows", "0");
++            put(ini, "Display", "bShadowsOnGrass", "0");
++        } else if (sh <= 512) {
++            put(ini, "Display", "fShadowDistance", "1800.0000");
++            put(ini, "Display", "fInteriorShadowDistance", "1600.0000");
++            put(ini, "Display", "iBlurDeferredShadowMask", "1");
++            put(ini, "Display", "bTreesReceiveShadows", "0");
++            put(ini, "Display", "bDrawLandShadows", "0");
++            put(ini, "Display", "bShadowsOnGrass", "0");
++        }
++        String water = checks.get("water_refl").isChecked() ? "1" : "0";
++        put(ini, "Water", "bUseWaterReflections", water);
++        put(ini, "Water", "bUseWaterRefractions", water);
++        put(ini, "Water", "bUseWaterDisplace", water);
++        put(ini, "Water", "iWaterMultiSamples", "0");
+         int dec = DECALS_V[sel("decals")];
+         put(ini, "Decals", "bDecals", dec > 0 ? "1" : "0");
+         put(ini, "Decals", "bSkinnedDecals", dec > 0 ? "1" : "0");
+@@ -485,6 +550,54 @@ public class LauncherActivity extends Activity {
+         }
+     }
+ 
++    private void writeSkyrimIni(File out) throws Exception {
++        LinkedHashMap<String, LinkedHashMap<String, String>> ini = new LinkedHashMap<>();
++        readIni(out, ini);
++        put(ini, "General", "uExterior Cell Buffer", "36");
++        put(ini, "General", "uGridsToLoad", "5");
++        put(ini, "General", "bPreemptivelyUnloadCells", "1");
++        put(ini, "General", "iPreloadSizeLimit", "26214400");
++        put(ini, "General", "bUseThreadedParticleSystem", "1");
++        put(ini, "General", "bUseThreadedMorpher", "1");
++        put(ini, "General", "bUseThreadedTempEffects", "1");
++        put(ini, "BackgroundLoad", "bUseMultiThreadedFaceGen", "1");
++        put(ini, "BackgroundLoad", "bLoadBackgroundFaceGen", "1");
++        put(ini, "Grass", "bAllowCreateGrass", "1");
++        put(ini, "Grass", "iMinGrassSize", Integer.toString(GRASS_V[sel("grass")]));
++        put(ini, "Grass", "iMaxGrassTypesPerTexure", "2");
++        String water = checks.get("water_refl").isChecked() ? "1" : "0";
++        put(ini, "Water", "bReflectLODObjects", water);
++        put(ini, "Water", "bReflectLODLand", water);
++        put(ini, "Water", "bReflectLODTrees", water);
++        put(ini, "Water", "bReflectSky", water);
++        put(ini, "HAVOK", "iNumThreads", "2");
++        put(ini, "Trees", "bRenderSkinnedTrees", "1");
++        put(ini, "Trees", "uiMaxSkinnedTreesToRender", "20");
++        put(ini, "Papyrus", "fUpdateBudgetMS", "1.2");
++        put(ini, "Papyrus", "fExtraTaskBudgetMS", "1.2");
++        try (Writer wr = new OutputStreamWriter(new FileOutputStream(out))) {
++            for (Map.Entry<String, LinkedHashMap<String, String>> s : ini.entrySet()) {
++                wr.write("[" + s.getKey() + "]\r\n");
++                for (Map.Entry<String, String> kv : s.getValue().entrySet()) wr.write(kv.getKey() + "=" + kv.getValue() + "\r\n");
++                wr.write("\r\n");
++            }
++        }
++    }
++
++    private void writeDxvkConf(File out) throws Exception {
++        int cap = FPS_CAP_V[sel("fps_cap")];
++        try (Writer wr = new OutputStreamWriter(new FileOutputStream(out))) {
++            wr.write("d3d9.customVendorId = 1002\n");
++            wr.write("d3d9.maxFrameRate = " + cap + "\n");
++            wr.write("d3d9.maxFrameLatency = 1\n");
++            wr.write("d3d9.floatEmulation = False\n");
++            wr.write("d3d9.strictPow = False\n");
++            wr.write("d3d9.deferSurfaceCreation = True\n");
++            wr.write("d3d9.deviceLocalConstantBuffers = False\n");
++            wr.write("dxvk.numCompilerThreads = 3\n");
++        }
++    }
++
+     private static void put(LinkedHashMap<String, LinkedHashMap<String, String>> ini, String sec, String k, String v) {
+         String sk = sec;
+         for (String s : ini.keySet()) if (s.equalsIgnoreCase(sec)) sk = s;
+diff --git a/runtime/d3d9_bridge.cpp b/runtime/d3d9_bridge.cpp
+index d94f3a7..6935f00 100644
+--- a/runtime/d3d9_bridge.cpp
++++ b/runtime/d3d9_bridge.cpp
+@@ -156,6 +156,7 @@ static void pp_from_guest(uint32_t g, D3DPRESENT_PARAMETERS *pp) {
+     pp->Flags = M32(g + 44);
+     pp->FullScreen_RefreshRateInHz = 0;
+     pp->PresentationInterval = M32(g + 52);
++#ifndef GAME_SKYRIM
+     // The VSync menu item controls the touch overlay instead (touch.cpp).
+     // Phones always present with vsync; desktop test runs never wait for it.
+     if (touch_available())
+@@ -163,6 +164,7 @@ static void pp_from_guest(uint32_t g, D3DPRESENT_PARAMETERS *pp) {
+         pp->PresentationInterval = D3DPRESENT_INTERVAL_ONE;
+ #else
+         pp->PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
++#endif
+ #endif
+     if (pp->BackBufferFormat == D3DFMT_UNKNOWN) pp->BackBufferFormat = D3DFMT_X8R8G8B8;
+ }
+diff --git a/runtime/kernel32.c b/runtime/kernel32.c
+index 7959c08..2a8cc75 100644
+--- a/runtime/kernel32.c
++++ b/runtime/kernel32.c
+@@ -8,6 +8,7 @@
+ #include <fcntl.h>
+ #include <fnmatch.h>
+ #include <sched.h>
++#include <sys/resource.h>
+ #include <string.h>
+ #include <strings.h>
+ #include <sys/stat.h>
+@@ -285,6 +286,7 @@ static void pin_guest_thread(void) {
+         if (sched_setaffinity(0, sizeof set, &set)) LOG("sched_setaffinity failed: %d", errno);
+     } else if (g_fast_set) {
+         if (sched_setaffinity(0, sizeof g_fast, &g_fast)) LOG("sched_setaffinity failed: %d", errno);
++        setpriority(PRIO_PROCESS, 0, -2);
+     }
+ #endif
+ }
+@@ -295,7 +297,7 @@ static void pin_guest_thread(void) {
+  * (On the fast cores they just inherit those, which is what dxvk wants.) */
+ void rt_host_affinity_begin(void) {
+ #ifdef __ANDROID__
+-    if (g_guest_cpu < 0) return;
++    if (g_guest_cpu < 0 && !g_fast_set) return;
+     cpu_set_t set;
+     CPU_ZERO(&set);
+     long n = sysconf(_SC_NPROCESSORS_CONF);
+diff --git a/runtime/main.c b/runtime/main.c
+index 051bb20..5e8a47b 100644
+--- a/runtime/main.c
++++ b/runtime/main.c
+@@ -438,6 +438,11 @@ int main(int argc, char **argv) {
+     { extern void rt_watchdog_start(void); rt_watchdog_start(); }
+     /* dxvk writes its pipeline state cache to the working directory; keep the game folder clean */
+     if (!getenv("DXVK_STATE_CACHE_PATH")) setenv("DXVK_STATE_CACHE_PATH", g_save_dir, 1);
++    if (!getenv("DXVK_CONFIG_FILE")) {
++        char dxvk_cfg[sizeof g_save_dir + 16];
++        snprintf(dxvk_cfg, sizeof dxvk_cfg, "%s/dxvk.conf", g_save_dir);
++        setenv("DXVK_CONFIG_FILE", dxvk_cfg, 1);
++    }
+     /* 0.2.6: no compile status HUD (as in 0.1.5); DXVK_HUD=portstatus enables it. */
+     check_game_dir();
+ #ifdef GAME_MARVEL
+diff --git a/runtime/skyrim_shims.c b/runtime/skyrim_shims.c
+index b592409..84cee2e 100644
+--- a/runtime/skyrim_shims.c
++++ b/runtime/skyrim_shims.c
+@@ -423,6 +423,8 @@ void skyrim_seed_prefs(int w, int h) {
+     const char *prefs = "C:\\Users\\Player\\Documents\\My Games\\Skyrim\\SkyrimPrefs.ini";
+     char host[1024];
+     if (rt_host_path(prefs, host, sizeof host)) return;
++    struct stat st;
++    if (stat(host, &st) == 0 && st.st_size > 0) return;
+     pthread_mutex_lock(&g_ini_lock);
+     IniFile *f = ini_get(prefs);
+     char low[1024];
